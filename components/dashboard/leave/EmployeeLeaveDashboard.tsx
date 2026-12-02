@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Calendar, CheckCircle2, LayoutGrid, List, Info, X } from "lucide-react";
-import { applyLeave, listenToUserLeaves, LeaveRequest, calculateElClBalances, formatDateOnly, LeaveCategory } from "@/lib/leave";
+import { applyLeave, listenToUserLeaves, LeaveRequest, getElClBalances, formatDateOnly, LeaveCategory } from "@/lib/leave";
 import LeaveCalendar from "./LeaveCalendar";
 import ApplyLeaveModal from "./ApplyLeaveModal";
 
@@ -24,8 +24,8 @@ const formatTimestamp = (ts: any) => {
 export default function EmployeeLeaveDashboard() {
   const { profile } = useAuth();
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
-  const [elBalance, setElBalance] = useState({ accrued: 0, used: 0, pending: 0, available: 0 });
-  const [clBalance, setClBalance] = useState({ accrued: 0, used: 0, pending: 0, available: 0 });
+  const [elBalance, setElBalance] = useState({ pending: 0, available: 0 });
+  const [clBalance, setClBalance] = useState({ pending: 0, available: 0 });
   const [loading, setLoading] = useState(true);
   const [viewMode, setViewMode] = useState<"table" | "calendar">("table");
 
@@ -39,16 +39,11 @@ export default function EmployeeLeaveDashboard() {
 
     const unsubscribe = listenToUserLeaves(profile.uid, (fetched) => {
       setLeaves(fetched);
-      const { earned, casual } = calculateElClBalances(
-        profile?.dateOfJoining,
-        fetched,
-        profile?.inactiveSince,
-        profile?.elOpeningBalance,
-        profile?.clOpeningBalance
-      );
-      setElBalance(earned);
-      setClBalance(casual);
-      setLoading(false);
+      getElClBalances(profile.uid, fetched).then(({ earned, casual }) => {
+        setElBalance(earned);
+        setClBalance(casual);
+        setLoading(false);
+      });
     });
 
     return () => unsubscribe();
@@ -118,17 +113,11 @@ export default function EmployeeLeaveDashboard() {
                 </div>
                 <div className="flex items-baseline gap-1.5 mb-3">
                   <span className="text-3xl font-black text-slate-900 tracking-tight">{tile.balance.available}</span>
-                  <span className="text-slate-500 text-[11px] font-semibold">/ {tile.balance.accrued} days</span>
+                  <span className="text-slate-500 text-[11px] font-semibold">days available</span>
                 </div>
-                <div className="grid grid-cols-2 gap-3 pt-3 border-t border-slate-100">
-                  <div>
-                    <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mb-0.5">Used</p>
-                    <p className="text-base font-black text-slate-800">{tile.balance.used}</p>
-                  </div>
-                  <div>
-                    <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mb-0.5">Pending</p>
-                    <p className="text-base font-black text-slate-800">{tile.balance.pending}</p>
-                  </div>
+                <div className="pt-3 border-t border-slate-100">
+                  <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wider mb-0.5">Pending Applications</p>
+                  <p className="text-base font-black text-slate-800">{tile.balance.pending}</p>
                 </div>
               </CardContent>
             </Card>

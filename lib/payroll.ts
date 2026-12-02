@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/client";
-import { getUserLeaves, getElClWindow, computeCategoryMonthUsage, dateOnlyToLocalDate } from "@/lib/leave";
+import { getUserLeaves, computeCategoryMonthUsage, dateOnlyToLocalDate } from "@/lib/leave";
 import { getShifts, legacyIsImmigration } from "@/lib/shifts";
 import { isWeekOffForRule, isImmigrationWeekOffDate } from "@/lib/attendanceRules";
 import { getUsHolidayName } from "@/lib/holidays";
@@ -296,11 +296,12 @@ function isUnrecordedDayAnAbsence(
 // exhausted independently (a shortfall in one category is real LOP even if
 // the other still has balance — the category an employee picks when
 // applying for leave has real payroll consequences, by design), then
-// summed. Uses lib/leave.ts's getElClWindow() so this can never silently
-// disagree with the Leave Balance display about accrual months or window
-// boundaries, and reads the same one-time opening-balance columns
-// (profiles.el_opening_balance/cl_opening_balance) the Leave Balance
-// display reads — never a Manual Credit/Deduction row.
+// summed. Since migration 53, the Paid/LOP split for each leave is decided
+// ONCE, at approval time (leave_requests.paid_days/lop_days, set by the
+// leave_requests_balance_trigger database trigger) - this function (and
+// lib/leave.ts's computeCategoryMonthUsage, which it shares with
+// Attendance's per-day badge) just reads that stored split, it never
+// recomputes a balance from history.
 export async function calculateEmployeeLopAndLeaves(
   employeeUid: string,
   month: number,
@@ -316,24 +317,14 @@ export async function calculateEmployeeLopAndLeaves(
   const supabase = createClient();
   const [leaves, profileRes] = await Promise.all([
     getUserLeaves(employeeUid),
-    supabase.from("profiles").select("el_opening_balance, cl_opening_balance, shift_id, role, designation, inactive_since").eq("id", employeeUid).single(),
+    supabase.from("profiles").select("shift_id, role, designation, inactive_since").eq("id", employeeUid).single(),
   ]);
-  const elOpeningBalance = profileRes.data?.el_opening_balance || 0;
-  const clOpeningBalance = profileRes.data?.cl_opening_balance || 0;
 
-  const { elMonths, clMonths, elWindowStart, clWindowStart, clOpeningBalanceApplies } = getElClWindow(dateOfJoining, year, month);
-
-  // Both categories' Paid/LOP math now comes from the single shared
-  // implementation in lib/leave.ts (computeCategoryMonthUsage) - identical
-  // inputs, identical output shape, byte-for-byte the same formula this
-  // file used to compute privately.
-  const el = computeCategoryMonthUsage(leaves, "Earned Leave", elOpeningBalance, elMonths, elWindowStart, false, month, year);
-  const cl = computeCategoryMonthUsage(leaves, "Casual Leave", clOpeningBalanceApplies ? clOpeningBalance : 0, clMonths, clWindowStart, true, month, year);
+  const el = computeCategoryMonthUsage(leaves, "Earned Leave", month, year);
+  const cl = computeCategoryMonthUsage(leaves, "Casual Leave", month, year);
 
   const leavesTakenInMonth = el.takenInMonth + cl.takenInMonth;
-  const paidLeavesThisMonth =
-    Math.min(el.takenInMonth, el.availableBalanceAtStartOfMonth) +
-    Math.min(cl.takenInMonth, cl.availableBalanceAtStartOfMonth);
+  const paidLeavesThisMonth = el.paidInMonth + cl.paidInMonth;
   const unpaidLeaves = el.unpaidLeaves + cl.unpaidLeaves;
 
   // Attendance-based LOP, two sources, never overlapping:

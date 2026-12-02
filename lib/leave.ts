@@ -56,6 +56,13 @@ export interface LeaveRequest {
   status: "Pending" | "Approved" | "Rejected";
   appliedOn: string; // ISO timestamp
   countedInOpeningBalance: boolean;
+  // Set once, at the moment this leave is approved, by the
+  // leave_requests_balance_trigger database trigger (migration 53): how
+  // many of this leave's own days were Paid vs Leave LOP at that instant.
+  // Null for rows approved before that migration, and for Manual
+  // Credit/Deduction rows - see getDailyPaidLopSplit below.
+  paidDays: number | null;
+  lopDays: number | null;
 }
 
 function fromRow(row: any): LeaveRequest {
@@ -74,6 +81,8 @@ function fromRow(row: any): LeaveRequest {
     status: row.status,
     appliedOn: row.applied_on,
     countedInOpeningBalance: !!row.counted_in_opening_balance,
+    paidDays: row.paid_days ?? null,
+    lopDays: row.lop_days ?? null,
   };
 }
 
@@ -386,65 +395,27 @@ export const calculateAccruedLeaves = (dateOfJoining: string | undefined, leaves
 };
 
 // ============================================================================
-// Earned Leave (EL) / Casual Leave (CL) split
+// Earned Leave (EL) / Casual Leave (CL) — simple running balance
 // ============================================================================
-// The single pool above is being replaced by two independently-tracked
-// categories, each accruing 1 day/month (half of the original 2/month —
-// the total credited per month is unchanged, only how it's bucketed):
+// Replaces the old "recompute from the employee's entire leave history
+// every time" engine (opening balance + months-since-anchor formula) with
+// a stored running balance per employee (profiles.el_balance/cl_balance,
+// migration 53): a plain ledger that only ever moves forward from today -
+// credited +1/+1 on the 1st of every month (app/api/cron/monthly-leave-
+// credit), credited/debited immediately by an HR Manual Credit/Deduction,
+// and debited by the Paid portion of an approved leave. None of that math
+// happens in this file any more - it's enforced by a database trigger
+// (leave_requests_balance_trigger, migration 53) so it can never be
+// bypassed or disagree depending on which code path changed a leave's
+// status. This file just reads the result.
 //
-//   Earned Leave  — lifetime-cumulative, never expires, carries forward
-//                   forever. Counted from whichever is later of the
-//                   employee's join date or EL_CL_SPLIT below, PLUS a
-//                   fixed one-time opening balance (profiles.el_opening_
-//                   balance) that captures everything accrued/used before
-//                   the split — never a Manual Credit row, see migration 51.
-//   Casual Leave  — resets every financial year (1 April – 31 March).
-//                   Counted from whichever is later of the employee's join
-//                   date, the start of the CURRENT financial year, or
-//                   EL_CL_SPLIT. Its one-time opening balance (profiles.
-//                   cl_opening_balance) only ever applies while evaluating
-//                   a date still within the SAME financial year the split
-//                   happened in — the moment "now" crosses into a later
-//                   financial year, that opening amount simply stops being
-//                   added (nothing is ever written to make this happen;
-//                   it's a date-range check recomputed fresh every call).
-//
-// EL_CL_SPLIT is the day this feature went live.
-const EL_CL_SPLIT_YEAR = 2026;
-const EL_CL_SPLIT_MONTH = 10; // November (0-indexed)
-
-interface MonthAnchor { year: number; month: number } // month is 0-indexed
-
-function laterAnchor(a: MonthAnchor, b: MonthAnchor): MonthAnchor {
-  return a.year > b.year || (a.year === b.year && a.month > b.month) ? a : b;
-}
-
-// Same "whichever is later: baseline or join date" rule as
-// monthsOfAutomaticAccrual above, generalized to take any baseline — kept
-// as a separate function (rather than changing that one) so the still-used
-// pre-split formula it backs is never at risk of an accidental regression.
-function monthsSinceAnchor(dateOfJoining: string | undefined, baseline: MonthAnchor, targetYear: number, targetMonth1Indexed: number): number {
-  let start = baseline;
-  if (dateOfJoining) {
-    const joinDate = new Date(dateOfJoining);
-    if (!isNaN(joinDate.getTime())) {
-      start = laterAnchor(baseline, { year: joinDate.getFullYear(), month: joinDate.getMonth() });
-    }
-  }
-  const totalMonths = (targetYear - start.year) * 12 + ((targetMonth1Indexed - 1) - start.month);
-  return Math.max(0, totalMonths);
-}
-
-/** 1 April of the financial year containing `date` (FY runs Apr 1 – Mar 31). */
-function financialYearStart(date: Date): MonthAnchor {
-  return { year: date.getMonth() >= 3 ? date.getFullYear() : date.getFullYear() - 1, month: 3 };
-}
+// Casual Leave still resets to 0 every financial year (1 April) - also
+// handled server-side (ensure_cl_fy_current, called by every balance read
+// via get_leave_balances()), so it's never stale here either.
 
 export interface LeaveCategoryBalance {
-  accrued: number;
-  used: number;
-  pending: number;
   available: number;
+  pending: number;
 }
 
 export interface ElClBalances {
@@ -452,115 +423,34 @@ export interface ElClBalances {
   casual: LeaveCategoryBalance;
 }
 
-export interface ElClWindow {
-  elMonths: number;
-  clMonths: number;
-  elWindowStart: Date; // leave rows before this date never count toward EL (already captured by the opening balance)
-  clWindowStart: Date; // leave rows before this date never count toward CL (prior FY, or the opening balance's FY, whichever is later)
-  clOpeningBalanceApplies: boolean; // false once "now" has moved into a financial year after the split's own FY
-}
-
 /**
- * The EL/CL accrual-months, window-start dates, and whether the CL opening
- * balance is still "live" for a specific target month/year (not necessarily
- * "now") — shared by calculateElClBalances below (called with today's date)
- * and lib/payroll.ts's calculateEmployeeLopAndLeaves (called with the
- * payroll month being generated), so the two can never silently disagree.
+ * The only thing this file exposes for "how much leave does this employee
+ * have" - reads the live stored balance via get_leave_balances() (which
+ * self-heals the CL financial-year reset first), and separately computes
+ * "pending" as a live sum of this employee's currently-Pending requests in
+ * each category (not stored - requests aren't deducted until approved, so
+ * this is just a display/warning aid for the Apply Leave form, exactly as
+ * before).
  */
-export function getElClWindow(dateOfJoining: string | undefined, targetYear: number, targetMonth1Indexed: number): ElClWindow {
-  const splitAnchor: MonthAnchor = { year: EL_CL_SPLIT_YEAR, month: EL_CL_SPLIT_MONTH };
-  const asOfForFy = new Date(targetYear, targetMonth1Indexed - 1, 1);
-  const currentFyStart = financialYearStart(asOfForFy);
-  const splitFyStart = financialYearStart(new Date(splitAnchor.year, splitAnchor.month, 1));
-  const clAnchor = laterAnchor(splitAnchor, currentFyStart);
+export async function getElClBalances(userId: string, leaves: LeaveRequest[]): Promise<ElClBalances> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("get_leave_balances", { p_user_id: userId });
+  if (error) throw error;
+  const row = Array.isArray(data) ? data[0] : data;
+  const elBalance = Number(row?.el_balance ?? 0);
+  const clBalance = Number(row?.cl_balance ?? 0);
+
+  const pendingFor = (category: LeaveCategory) =>
+    leaves
+      .filter((l) => l.status === "Pending" && l.leaveCategory === category && l.leaveType !== "Manual Credit" && l.leaveType !== "Manual Deduction")
+      .reduce((sum, l) => sum + l.days, 0);
+
+  const elPending = pendingFor("Earned Leave");
+  const clPending = pendingFor("Casual Leave");
 
   return {
-    elMonths: monthsSinceAnchor(dateOfJoining, splitAnchor, targetYear, targetMonth1Indexed),
-    clMonths: monthsSinceAnchor(dateOfJoining, clAnchor, targetYear, targetMonth1Indexed),
-    elWindowStart: new Date(splitAnchor.year, splitAnchor.month, 1),
-    clWindowStart: new Date(clAnchor.year, clAnchor.month, 1),
-    clOpeningBalanceApplies: currentFyStart.year === splitFyStart.year && currentFyStart.month === splitFyStart.month,
-  };
-}
-
-/**
- * Splits a single leave total into Earned/Casual per the required rule:
- * EL = ceiling(total / 2), CL = total - EL. Earned always gets the
- * greater-or-equal share. Used ONLY by the one-time opening-balance
- * script — never by any ongoing accrual/application logic.
- */
-export function splitElClOpeningBalance(total: number): { el: number; cl: number } {
-  const el = Math.ceil(total / 2);
-  const cl = total - el;
-  return { el, cl };
-}
-
-/**
- * Current Earned Leave and Casual Leave balances, derived from `leaves`
- * (that employee's full leave_requests rows dated on/after the EL/CL
- * split, any status/category — this function does its own filtering),
- * today's date, and the two one-time opening-balance numbers stored on
- * their profile row. Nothing here is persisted; calling this again
- * tomorrow — or the moment a new financial year begins — simply produces
- * a different, correct answer on its own, including the CL opening
- * balance silently dropping out once its financial year has ended.
- */
-export function calculateElClBalances(
-  dateOfJoining: string | undefined,
-  leaves: LeaveRequest[] = [],
-  inactiveSince: string | null | undefined,
-  elOpeningBalance: number | null | undefined,
-  clOpeningBalance: number | null | undefined,
-  asOf?: Date
-): ElClBalances {
-  let effective = asOf || new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-  if (inactiveSince) {
-    const inactiveRaw = new Date(inactiveSince);
-    if (!isNaN(inactiveRaw.getTime())) {
-      const inactiveIST = new Date(inactiveRaw.toLocaleString("en-US", { timeZone: "Asia/Kolkata" }));
-      if (inactiveIST < effective) effective = inactiveIST;
-    }
-  }
-  const targetYear = effective.getFullYear();
-  const targetMonth1Indexed = effective.getMonth() + 1;
-
-  const { elMonths, clMonths, elWindowStart, clWindowStart, clOpeningBalanceApplies } = getElClWindow(dateOfJoining, targetYear, targetMonth1Indexed);
-
-  const inWindow = (dateStr: string, windowStart: Date) => {
-    const d = dateOnlyToLocalDate(dateStr);
-    return !!d && d >= windowStart;
-  };
-
-  // `windowed` is true only for Casual Leave, whose usage must reset every
-  // financial year - Earned Leave is lifetime, so a leave's own date never
-  // excludes it there. In BOTH cases, any row flagged
-  // countedInOpeningBalance was already summed into the one-time opening
-  // snapshot (lib: calculateAccruedLeaves, which has no date filter at all
-  // - it can net out a leave dated in the future just as easily as one in
-  // the past) and must never be summed again here, or it gets deducted
-  // twice. Pending rows are never flagged (only Approved rows are ever
-  // summed into the opening snapshot), so they always count in full,
-  // regardless of when they were applied.
-  const forCategory = (category: LeaveCategory, opening: number, months: number, windowStart: Date, windowed: boolean): LeaveCategoryBalance => {
-    const categoryLeaves = leaves.filter((l) => l.leaveCategory === category && (!windowed || inWindow(l.startDate, windowStart)));
-
-    const manualAdjustmentDays = categoryLeaves
-      .filter((l) => l.status === "Approved" && !l.countedInOpeningBalance && (l.leaveType === "Manual Credit" || l.leaveType === "Manual Deduction"))
-      .reduce((sum, l) => sum + l.days, 0);
-    const used = categoryLeaves
-      .filter((l) => l.status === "Approved" && !l.countedInOpeningBalance && l.leaveType !== "Manual Credit" && l.leaveType !== "Manual Deduction")
-      .reduce((sum, l) => sum + l.days, 0);
-    const pending = categoryLeaves
-      .filter((l) => l.status === "Pending" && l.leaveType !== "Manual Credit" && l.leaveType !== "Manual Deduction")
-      .reduce((sum, l) => sum + l.days, 0);
-
-    const accrued = opening + months * 1 + manualAdjustmentDays;
-    return { accrued, used, pending, available: Math.max(0, accrued - used - pending) };
-  };
-
-  return {
-    earned: forCategory("Earned Leave", elOpeningBalance || 0, elMonths, elWindowStart, false),
-    casual: forCategory("Casual Leave", clOpeningBalanceApplies ? (clOpeningBalance || 0) : 0, clMonths, clWindowStart, true),
+    earned: { available: Math.max(0, elBalance - elPending), pending: elPending },
+    casual: { available: Math.max(0, clBalance - clPending), pending: clPending },
   };
 }
 
@@ -583,28 +473,20 @@ export function calculateElClBalances(
 
 /**
  * Builds one category's day-by-day leave map (+ Sandwich Rule): which
- * calendar days does this employee's APPROVED, non-manual, non-opening-
- * balance leave in this category cover, and how much of that day (1 or 0.5)
- * does it count for. `windowed` restricts to days on/after `windowStart` -
- * used only for Casual Leave's financial-year reset; Earned Leave is
- * lifetime. Any row flagged countedInOpeningBalance is excluded here (it
- * was already folded into the one-time opening snapshot), exactly as in
- * calculateElClBalances above.
+ * calendar days does this employee's APPROVED, non-manual leave in this
+ * category cover, and how much of that day (1 or 0.5) does it count for.
+ * No date window any more - Casual Leave's financial-year reset now lives
+ * entirely in the stored balance (profiles.cl_balance/cl_fy_year), not in
+ * which leave rows this map considers, so a leave from a prior financial
+ * year still shows correctly on a historical Attendance/Payroll view.
  */
 export function computeCategoryLeaveMap(
   leaves: LeaveRequest[],
-  category: LeaveCategory,
-  windowStart: Date,
-  windowed: boolean
+  category: LeaveCategory
 ): Map<string, number> {
-  const categoryLeaves = leaves.filter((l) => {
-    if (l.leaveCategory !== category || l.status !== "Approved") return false;
-    if (l.countedInOpeningBalance) return false;
-    if (l.leaveType === "Manual Credit" || l.leaveType === "Manual Deduction") return false;
-    if (!windowed) return true;
-    const start = dateOnlyToLocalDate(l.startDate);
-    return !!start && start >= windowStart;
-  });
+  const categoryLeaves = leaves.filter(
+    (l) => l.leaveCategory === category && l.status === "Approved" && l.leaveType !== "Manual Credit" && l.leaveType !== "Manual Deduction"
+  );
 
   const leaveMap = new Map<string, number>();
   categoryLeaves.forEach((l) => {
@@ -667,97 +549,95 @@ export function splitLeaveMapByMonth(
 
 export interface CategoryMonthUsage {
   takenInMonth: number;
-  availableBalanceAtStartOfMonth: number;
+  paidInMonth: number;
   unpaidLeaves: number;
   leaveMap: Map<string, number>;
 }
 
 /**
- * One category's Paid/LOP math for one specific month - the single
- * implementation shared by lib/payroll.ts's calculateEmployeeLopAndLeaves
- * (which needs the monthly totals) and getDailyLeavePaymentStatus below
- * (which needs the same totals to decide one specific day).
+ * Per-day Paid/LOP map for one category, built ONLY from each leave's own
+ * stored paid_days/lop_days (set once, at approval time, by the
+ * leave_requests_balance_trigger database trigger - migration 53): the
+ * first paid_days worth of that leave's own days, in chronological order,
+ * are Paid, the rest are LOP. Rows approved before that migration have
+ * paid_days = null and are treated as fully Paid, so a historical month
+ * never gets a new LOP day invented out of old history.
+ *
+ * Sandwich Rule days (the Saturday/Sunday between an Approved Friday and
+ * the following Monday - added to computeCategoryLeaveMap above, not to
+ * any single leave's own date range) inherit the following Monday's
+ * Paid/LOP status, since they're a continuation of that same gap rather
+ * than a day anyone separately applied for.
  */
-export function computeCategoryMonthUsage(
-  leaves: LeaveRequest[],
-  category: LeaveCategory,
-  opening: number,
-  months: number,
-  windowStart: Date,
-  windowed: boolean,
-  month: number,
-  year: number
-): CategoryMonthUsage {
-  const leaveMap = computeCategoryLeaveMap(leaves, category, windowStart, windowed);
-  const { takenBeforeMonth, takenInMonth } = splitLeaveMapByMonth(leaveMap, month, year);
+function buildDayStatusMap(leaves: LeaveRequest[], category: LeaveCategory): Map<string, "Paid" | "LOP"> {
+  const relevant = leaves.filter(
+    (l) => l.leaveCategory === category && l.status === "Approved" && l.leaveType !== "Manual Credit" && l.leaveType !== "Manual Deduction"
+  );
 
-  const manualAdjustmentDays = leaves
-    .filter((l) => {
-      if (l.status !== "Approved" || l.leaveCategory !== category || l.countedInOpeningBalance) return false;
-      if (l.leaveType !== "Manual Credit" && l.leaveType !== "Manual Deduction") return false;
-      const start = dateOnlyToLocalDate(l.startDate);
-      if (!start) return false;
-      if (windowed && start < windowStart) return false;
-      return start.getFullYear() < year || (start.getFullYear() === year && start.getMonth() + 1 <= month);
-    })
-    .reduce((sum, l) => sum + l.days, 0);
+  const dayStatus = new Map<string, "Paid" | "LOP">();
+  relevant.forEach((l) => {
+    const start = dateOnlyToLocalDate(l.startDate);
+    const end = dateOnlyToLocalDate(l.endDate);
+    if (!start || !end) return;
+    const totalPaid = l.paidDays ?? l.days;
+    let cumulative = 0;
+    const curr = new Date(start);
+    while (curr <= end) {
+      const dateStr = toDateOnlyString(curr);
+      const dayVal = l.days === 0.5 && l.startDate === l.endDate ? 0.5 : 1;
+      cumulative += dayVal;
+      dayStatus.set(dateStr, cumulative <= totalPaid ? "Paid" : "LOP");
+      curr.setDate(curr.getDate() + 1);
+    }
+  });
 
-  const totalAccruedUpToMonth = opening + months * 1 + manualAdjustmentDays;
-  const availableBalanceAtStartOfMonth = Math.max(0, totalAccruedUpToMonth - takenBeforeMonth);
-  const unpaidLeaves = Math.max(0, takenInMonth - availableBalanceAtStartOfMonth);
+  Array.from(dayStatus.keys())
+    .sort()
+    .forEach((dateStr) => {
+      const d = dateOnlyToLocalDate(dateStr);
+      if (!d || d.getDay() !== 5) return;
+      const nextMonday = new Date(d);
+      nextMonday.setDate(d.getDate() + 3);
+      const mondayStatus = dayStatus.get(toDateOnlyString(nextMonday));
+      if (mondayStatus) {
+        const sat = new Date(d);
+        sat.setDate(d.getDate() + 1);
+        const sun = new Date(d);
+        sun.setDate(d.getDate() + 2);
+        dayStatus.set(toDateOnlyString(sat), mondayStatus);
+        dayStatus.set(toDateOnlyString(sun), mondayStatus);
+      }
+    });
 
-  return { takenInMonth, availableBalanceAtStartOfMonth, unpaidLeaves, leaveMap };
+  return dayStatus;
 }
 
 /**
- * Display-only: was this SPECIFIC day Paid or LOP? Walks that month's days
- * for the category in chronological order and marks a day LOP once the
- * running total exceeds that month's opening balance. By construction, the
- * days this marks "LOP" always sum to exactly computeCategoryMonthUsage's
- * unpaidLeaves for that month - so an Attendance badge can never show a
- * number Payroll disagrees with. The one approximation: if a single day's
- * own value straddles the exact balance boundary (only possible for a
- * half-day entry), it's shown whole as either Paid or LOP rather than
- * split - the authoritative money figure is always the aggregate
- * unpaidLeaves total, never this per-day label.
+ * One category's Paid/LOP totals for one specific month - shared by
+ * lib/payroll.ts's calculateEmployeeLopAndLeaves (monthly totals) and
+ * getDailyLeavePaymentStatus below (one specific day), both built from the
+ * same per-day status map so they can never disagree.
  */
-export function getDailyLeavePaymentStatus(
-  dateOfJoining: string | undefined,
-  leaves: LeaveRequest[],
-  elOpeningBalance: number | null | undefined,
-  clOpeningBalance: number | null | undefined,
-  category: LeaveCategory,
-  dateStr: string
-): "Paid" | "LOP" {
-  const parsed = dateOnlyToLocalDate(dateStr);
-  if (!parsed) return "Paid";
-  const year = parsed.getFullYear();
-  const month = parsed.getMonth() + 1;
+export function computeCategoryMonthUsage(leaves: LeaveRequest[], category: LeaveCategory, month: number, year: number): CategoryMonthUsage {
+  const leaveMap = computeCategoryLeaveMap(leaves, category);
+  const { takenInMonth } = splitLeaveMapByMonth(leaveMap, month, year);
+  const dayStatus = buildDayStatusMap(leaves, category);
 
-  const { elMonths, clMonths, elWindowStart, clWindowStart, clOpeningBalanceApplies } = getElClWindow(dateOfJoining, year, month);
-  const isEl = category === "Earned Leave";
-  const opening = isEl ? elOpeningBalance || 0 : clOpeningBalanceApplies ? clOpeningBalance || 0 : 0;
-  const months = isEl ? elMonths : clMonths;
-  const windowStart = isEl ? elWindowStart : clWindowStart;
-  const windowed = !isEl;
+  let paidInMonth = 0;
+  let unpaidLeaves = 0;
+  leaveMap.forEach((val, dateStr) => {
+    const d = dateOnlyToLocalDate(dateStr);
+    if (!d || d.getFullYear() !== year || d.getMonth() + 1 !== month) return;
+    if (dayStatus.get(dateStr) === "LOP") unpaidLeaves += val;
+    else paidInMonth += val;
+  });
 
-  const usage = computeCategoryMonthUsage(leaves, category, opening, months, windowStart, windowed, month, year);
+  return { takenInMonth, paidInMonth, unpaidLeaves, leaveMap };
+}
 
-  const datesInMonth = Array.from(usage.leaveMap.keys())
-    .filter((d) => {
-      const dd = dateOnlyToLocalDate(d);
-      return !!dd && dd.getFullYear() === year && dd.getMonth() + 1 === month;
-    })
-    .sort();
-
-  let cumulative = 0;
-  for (const d of datesInMonth) {
-    cumulative += usage.leaveMap.get(d) || 0;
-    if (d === dateStr) {
-      return cumulative > usage.availableBalanceAtStartOfMonth ? "LOP" : "Paid";
-    }
-  }
-  return "Paid";
+/** Display-only: was this SPECIFIC day Paid or LOP for this category? */
+export function getDailyLeavePaymentStatus(leaves: LeaveRequest[], category: LeaveCategory, dateStr: string): "Paid" | "LOP" {
+  return buildDayStatusMap(leaves, category).get(dateStr) || "Paid";
 }
 
 /**

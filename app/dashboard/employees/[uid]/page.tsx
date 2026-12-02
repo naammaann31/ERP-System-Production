@@ -28,7 +28,7 @@ import {
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import { getUserAttendanceForMonth, formatAttendanceTime, AttendanceRecord, updateAttendanceStatus } from "@/lib/attendance";
-import { getUserLeaves, LeaveRequest, calculateElClBalances, LeaveCategory } from "@/lib/leave";
+import { getUserLeaves, LeaveRequest, getElClBalances, LeaveCategory } from "@/lib/leave";
 import { getEmployeePayrolls, PayrollRecord } from "@/lib/payroll";
 import MarketingClient from "@/components/dashboard/MarketingClient";
 import SalesDataTable from "@/components/dashboard/sales/SalesDataTable";
@@ -197,6 +197,8 @@ export default function EmployeeProfilePage() {
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [payrolls, setPayrolls] = useState<PayrollRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [elBalance, setElBalance] = useState({ pending: 0, available: 0 });
+  const [clBalance, setClBalance] = useState({ pending: 0, available: 0 });
 
   const [openCards, setOpenCards] = useState({
     personalInfo: false,
@@ -259,6 +261,9 @@ export default function EmployeeProfilePage() {
       // Fetch leaves
       const leaveRecords = await getUserLeaves(uid);
       setLeaves(leaveRecords);
+      const { earned, casual } = await getElClBalances(uid, leaveRecords);
+      setElBalance(earned);
+      setClBalance(casual);
 
       // Fetch payrolls
       const payrollRecords = await getEmployeePayrolls(uid);
@@ -314,7 +319,6 @@ export default function EmployeeProfilePage() {
   const approvedLeaves = leaves.filter((l) => l.status === "Approved").length;
   const pendingLeaves = leaves.filter((l) => l.status === "Pending" && l.leaveType !== "Manual Credit" && l.leaveType !== "Manual Deduction").length;
   const totalLeaveDays = leaves.filter((l) => l.status === "Approved" && l.leaveType !== "Manual Credit" && l.leaveType !== "Manual Deduction").reduce((sum, l) => sum + l.days, 0);
-  const { earned: elBalance, casual: clBalance } = calculateElClBalances(employee.dateOfJoining, leaves, employee.inactiveSince, employee.elOpeningBalance, employee.clOpeningBalance);
   const remainingLeaves = elBalance.available + clBalance.available;
   const latestPayroll = payrolls.length > 0 ? payrolls[0] : null;
 

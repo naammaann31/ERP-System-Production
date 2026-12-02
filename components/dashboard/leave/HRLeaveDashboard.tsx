@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { motion } from "framer-motion";
 import { Plus, Calendar, AlertCircle, Users, Search, LayoutGrid, List, Check, X } from "lucide-react";
-import { applyLeave, updateLeaveStatus, listenToAllLeaves, LeaveRequest, formatDateOnly, calculateElClBalances, LeaveCategory } from "@/lib/leave";
+import { applyLeave, updateLeaveStatus, listenToAllLeaves, LeaveRequest, formatDateOnly, getElClBalances, LeaveCategory } from "@/lib/leave";
 import LeaveCalendar from "./LeaveCalendar";
 import ApplyLeaveModal from "./ApplyLeaveModal";
 
@@ -30,8 +30,8 @@ export default function HRLeaveDashboard() {
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [elBalance, setElBalance] = useState({ accrued: 0, used: 0, pending: 0, available: 0 });
-  const [clBalance, setClBalance] = useState({ accrued: 0, used: 0, pending: 0, available: 0 });
+  const [elBalance, setElBalance] = useState({ pending: 0, available: 0 });
+  const [clBalance, setClBalance] = useState({ pending: 0, available: 0 });
 
   useEffect(() => {
     setLoading(true);
@@ -52,9 +52,10 @@ export default function HRLeaveDashboard() {
       // uses, scoped to just their own rows out of this same feed.
       if (profile?.uid) {
         const own = fetched.filter((r) => r.userId === profile.uid);
-        const { earned, casual } = calculateElClBalances(profile?.dateOfJoining, own, profile?.inactiveSince, profile?.elOpeningBalance, profile?.clOpeningBalance);
-        setElBalance(earned);
-        setClBalance(casual);
+        getElClBalances(profile.uid, own).then(({ earned, casual }) => {
+          setElBalance(earned);
+          setClBalance(casual);
+        });
       }
     });
 

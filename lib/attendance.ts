@@ -8,6 +8,35 @@ import {
   type CheckInFlags,
 } from "./attendanceRules";
 import { getShifts, isWeekOffForShift, legacyIsImmigration } from "./shifts";
+import { getUserLeaves, type LeaveRequest } from "./leave";
+
+/**
+ * Finds the first Approved, non-manual leave request covering this exact
+ * calendar date - used only to decide what a MISSING attendance day should
+ * display as (see getUserAttendanceForMonth below). A leave approved before
+ * the Attendance<->Leave sync feature existed (or one whose sync never ran
+ * for some other reason) never gets its own attendance row written -
+ * linkApprovedLeaveToAttendance (lib/leave.ts) deliberately never backfills
+ * a day that is already in the past relative to when it runs, by design, to
+ * preserve historical attendance data. Without this fallback, a day like
+ * that renders as a plain, incorrect "Absent" forever, since the day has no
+ * row for any later process to ever fix. Checking live leave history here
+ * instead means the correct label appears immediately, with no backfill or
+ * migration needed - confirmed root cause of a real incident (an approved
+ * Casual Leave day showing as Absent on an employee's own Attendance page).
+ */
+function findApprovedLeaveForDate(leaves: LeaveRequest[], dateStr: string): LeaveRequest | null {
+  return (
+    leaves.find(
+      (l) =>
+        l.status === "Approved" &&
+        l.leaveType !== "Manual Credit" &&
+        l.leaveType !== "Manual Deduction" &&
+        l.startDate <= dateStr &&
+        l.endDate >= dateStr
+    ) || null
+  );
+}
 
 export { isImmigrationWeekOffDate, determineCheckInFlags, determineCheckOutHalfDay };
 export type { CheckInFlags };
@@ -450,7 +479,10 @@ export const getUserAttendanceForMonth = async (userId: string, yearMonth: strin
   if (!profile) return [];
   if (profile.role === "Admin") return [];
 
-  const shifts = await getShifts().catch(() => []);
+  const [shifts, leaves] = await Promise.all([
+    getShifts().catch(() => []),
+    getUserLeaves(userId).catch(() => []),
+  ]);
   const userShift = shifts.find((s) => s.id === profile.shift_id);
 
   // 2. Fetch actual attendance records
@@ -489,6 +521,25 @@ export const getUserAttendanceForMonth = async (userId: string, yearMonth: strin
     if (profile.date_of_joining && dateStr < profile.date_of_joining) continue;
     
     if (!existingDates.has(dateStr)) {
+      const coveringLeave = findApprovedLeaveForDate(leaves, dateStr);
+      if (coveringLeave) {
+        paddedRecords.push({
+          id: "leave-" + profile.id + "-" + dateStr,
+          userId: profile.id,
+          fullName: profile.full_name,
+          role: profile.role,
+          date: dateStr,
+          checkInTime: null,
+          checkOutTime: null,
+          status: coveringLeave.leaveCategory,
+          workingSeconds: 0,
+          isLate: false,
+          isHalfDay: false,
+          leaveRequestId: coveringLeave.id ?? null,
+        });
+        continue;
+      }
+
       const isWeekend = userShift
         ? isWeekOffForShift(userShift, Number(year), Number(month), d)
         : (() => {
