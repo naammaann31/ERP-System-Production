@@ -2,7 +2,8 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { CheckCircle2, XCircle, Clock, Search, Download, Filter, ChevronDown, PenLine } from "lucide-react";
-import { getAttendanceByDate, getAllTodayAttendance, AttendanceRecord, getLocalDateString, formatAttendanceTime, updateAttendanceStatus } from "@/lib/attendance";
+import { getAttendanceByDate, getAllTodayAttendance, AttendanceRecord, getLocalDateString, formatAttendanceTime, updateAttendanceStatus, findApprovedLeaveForDate } from "@/lib/attendance";
+import { type LeaveRequest } from "@/lib/leave";
 import { getShifts, isWeekOffForShift, legacyIsImmigration } from "@/lib/shifts";
 import { getUsHolidayName } from "@/lib/holidays";
 import { createClient } from "@/lib/supabase/client";
@@ -248,6 +249,43 @@ export default function HRAttendanceDashboard() {
       const { data: profiles } = await supabase.from("profiles").select("id, full_name, role, date_of_joining, designation, shift_id").neq("role", "Admin").eq("status", "Active");
       const shifts = await getShifts().catch(() => []);
 
+      // Covers the same gap already fixed in lib/attendance.ts's
+      // getUserAttendanceForMonth (used by the employee's own Attendance
+      // view): a day with no attendance row at all defaulted straight to
+      // "Absent" without ever checking whether an approved leave actually
+      // covers it - a leave approved before the Attendance<->Leave sync
+      // existed, or one the sync never ran for, never gets its own
+      // attendance row. One query for every employee's leave covering THIS
+      // single selected date (cheap - a handful of rows, not per-employee).
+      const { data: leavesForDate } = await supabase
+        .from("leave_requests")
+        .select("user_id, leave_type, leave_category, start_date, end_date, status")
+        .eq("status", "Approved")
+        .lte("start_date", selectedDate)
+        .gte("end_date", selectedDate);
+      const leavesByUser = new Map<string, LeaveRequest[]>();
+      (leavesForDate || []).forEach((row: { user_id: string; leave_type: string; leave_category: string; start_date: string; end_date: string; status: string }) => {
+        const mapped: LeaveRequest = {
+          userId: row.user_id,
+          fullName: "",
+          department: "",
+          leaveType: row.leave_type,
+          leaveCategory: row.leave_category === "Casual Leave" ? "Casual Leave" : "Earned Leave",
+          startDate: row.start_date,
+          endDate: row.end_date,
+          days: 0,
+          reason: "",
+          status: row.status as "Approved" | "Rejected" | "Pending",
+          appliedOn: "",
+          countedInOpeningBalance: false,
+          paidDays: null,
+          lopDays: null,
+        };
+        const list = leavesByUser.get(row.user_id) || [];
+        list.push(mapped);
+        leavesByUser.set(row.user_id, list);
+      });
+
       let mergedRecords = data;
 
       if (profiles) {
@@ -271,7 +309,24 @@ export default function HRAttendanceDashboard() {
           mergedRecords = validProfiles.map(profile => {
              const existing = data.find(r => r.userId === profile.id);
              if (existing) return existing;
-             
+
+             const coveringLeave = findApprovedLeaveForDate(leavesByUser.get(profile.id) || [], selectedDate);
+             if (coveringLeave) {
+               return {
+                 id: "leave-" + profile.id + "-" + selectedDate,
+                 userId: profile.id,
+                 fullName: profile.full_name,
+                 role: profile.role,
+                 date: selectedDate,
+                 checkInTime: null,
+                 checkOutTime: null,
+                 status: coveringLeave.leaveCategory,
+                 workingSeconds: 0,
+                 isLate: false,
+                 isHalfDay: false,
+               };
+             }
+
              const profileShift = shifts.find(s => s.id === (profile as any).shift_id);
              const isProfileWeekOff = profileShift
                ? isWeekOffForShift(profileShift, selYear, selMonth, selDay)

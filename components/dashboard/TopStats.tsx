@@ -7,7 +7,7 @@ import { CalendarCheck, Clock, Palmtree, Users, Wallet, Activity } from "lucide-
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useRouter } from "next/navigation";
 import { computeWorkedSeconds, getLocalDateString } from "@/lib/attendance";
-import { getUserLeaves, getElClBalances } from "@/lib/leave";
+import { getUserLeaves, getElClBalances, describeError } from "@/lib/leave";
 import { getEmployeePayrolls } from "@/lib/payroll";
 import { useTodayAttendance } from "@/components/dashboard/TodayAttendanceProvider";
 import { fetchAllProfilesForDashboard, fetchTodayAttendanceForDashboard } from "@/lib/dashboardQueries";
@@ -125,11 +125,12 @@ export default function TopStats() {
 
     // Get leave balance - Earned/Casual shown compactly as "EL / CL" so the
     // existing 4-tile layout doesn't need to grow a 5th card for this.
-    getUserLeaves(profile.uid).then((leaves) => {
-      getElClBalances(profile.uid, leaves).then(({ earned, casual }) => {
+    getUserLeaves(profile.uid)
+      .then((leaves) => getElClBalances(profile.uid, leaves))
+      .then(({ earned, casual }) => {
         setLeaveBalance(`${earned.available} EL / ${casual.available} CL`);
-      });
-    });
+      })
+      .catch((e) => console.error("Failed to load EL/CL balance:", describeError(e)));
 
     // Get payroll status
     getEmployeePayrolls(profile.uid).then((payrolls) => {

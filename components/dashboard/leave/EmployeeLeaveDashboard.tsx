@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { motion, AnimatePresence } from "framer-motion";
 import { Plus, Calendar, CheckCircle2, LayoutGrid, List, Info, X } from "lucide-react";
-import { applyLeave, listenToUserLeaves, LeaveRequest, getElClBalances, formatDateOnly, LeaveCategory } from "@/lib/leave";
+import { applyLeave, listenToUserLeaves, LeaveRequest, getElClBalances, formatDateOnly, LeaveCategory, describeError } from "@/lib/leave";
 import LeaveCalendar from "./LeaveCalendar";
 import ApplyLeaveModal from "./ApplyLeaveModal";
 
@@ -39,11 +39,13 @@ export default function EmployeeLeaveDashboard() {
 
     const unsubscribe = listenToUserLeaves(profile.uid, (fetched) => {
       setLeaves(fetched);
-      getElClBalances(profile.uid, fetched).then(({ earned, casual }) => {
-        setElBalance(earned);
-        setClBalance(casual);
-        setLoading(false);
-      });
+      getElClBalances(profile.uid, fetched)
+        .then(({ earned, casual }) => {
+          setElBalance(earned);
+          setClBalance(casual);
+        })
+        .catch((e) => console.error("Failed to load EL/CL balance:", describeError(e)))
+        .finally(() => setLoading(false));
     });
 
     return () => unsubscribe();

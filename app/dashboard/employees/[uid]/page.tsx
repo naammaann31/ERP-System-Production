@@ -28,7 +28,7 @@ import {
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import { getUserAttendanceForMonth, formatAttendanceTime, AttendanceRecord, updateAttendanceStatus } from "@/lib/attendance";
-import { getUserLeaves, LeaveRequest, getElClBalances, LeaveCategory } from "@/lib/leave";
+import { getUserLeaves, LeaveRequest, getElClBalances, LeaveCategory, describeError } from "@/lib/leave";
 import { getEmployeePayrolls, PayrollRecord } from "@/lib/payroll";
 import MarketingClient from "@/components/dashboard/MarketingClient";
 import SalesDataTable from "@/components/dashboard/sales/SalesDataTable";
@@ -47,8 +47,6 @@ interface EmployeeData {
   dateOfJoining?: string;
   status?: string;
   inactiveSince?: string | null;
-  elOpeningBalance?: number | null;
-  clOpeningBalance?: number | null;
   aadhar?: string;
   pan?: string;
   bankAccountName?: string;
@@ -245,8 +243,6 @@ export default function EmployeeProfilePage() {
             dateOfJoining: row.date_of_joining,
           status: row.status,
           inactiveSince: row.inactive_since,
-          elOpeningBalance: row.el_opening_balance,
-          clOpeningBalance: row.cl_opening_balance,
           avatarUrl: row.avatar_url,
           avatarThumbUrl: row.avatar_thumb_url,
           aadhar: priv?.aadhar,
@@ -261,9 +257,13 @@ export default function EmployeeProfilePage() {
       // Fetch leaves
       const leaveRecords = await getUserLeaves(uid);
       setLeaves(leaveRecords);
-      const { earned, casual } = await getElClBalances(uid, leaveRecords);
-      setElBalance(earned);
-      setClBalance(casual);
+      try {
+        const { earned, casual } = await getElClBalances(uid, leaveRecords);
+        setElBalance(earned);
+        setClBalance(casual);
+      } catch (e) {
+        console.error("Failed to load EL/CL balance:", describeError(e));
+      }
 
       // Fetch payrolls
       const payrollRecords = await getEmployeePayrolls(uid);

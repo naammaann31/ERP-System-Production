@@ -7,7 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { motion } from "framer-motion";
 import { Plus, Calendar, AlertCircle, Users, Search, LayoutGrid, List, Check, X } from "lucide-react";
-import { applyLeave, updateLeaveStatus, listenToAllLeaves, LeaveRequest, formatDateOnly, getElClBalances, LeaveCategory } from "@/lib/leave";
+import { applyLeave, updateLeaveStatus, listenToAllLeaves, LeaveRequest, formatDateOnly, getElClBalances, LeaveCategory, describeError } from "@/lib/leave";
 import LeaveCalendar from "./LeaveCalendar";
 import ApplyLeaveModal from "./ApplyLeaveModal";
 
@@ -52,10 +52,12 @@ export default function HRLeaveDashboard() {
       // uses, scoped to just their own rows out of this same feed.
       if (profile?.uid) {
         const own = fetched.filter((r) => r.userId === profile.uid);
-        getElClBalances(profile.uid, own).then(({ earned, casual }) => {
-          setElBalance(earned);
-          setClBalance(casual);
-        });
+        getElClBalances(profile.uid, own)
+          .then(({ earned, casual }) => {
+            setElBalance(earned);
+            setClBalance(casual);
+          })
+          .catch((e) => console.error("Failed to load EL/CL balance:", describeError(e)));
       }
     });
 

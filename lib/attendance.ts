@@ -25,7 +25,7 @@ import { getUserLeaves, type LeaveRequest } from "./leave";
  * migration needed - confirmed root cause of a real incident (an approved
  * Casual Leave day showing as Absent on an employee's own Attendance page).
  */
-function findApprovedLeaveForDate(leaves: LeaveRequest[], dateStr: string): LeaveRequest | null {
+export function findApprovedLeaveForDate(leaves: LeaveRequest[], dateStr: string): LeaveRequest | null {
   return (
     leaves.find(
       (l) =>

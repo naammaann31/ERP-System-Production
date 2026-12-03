@@ -1,0 +1,26 @@
+-- ============================================================================
+-- Fixes a real bug in migration 53: get_leave_balances() is the function
+-- the BROWSER client calls (lib/leave.ts's getElClBalances, via
+-- supabase.rpc("get_leave_balances", ...) using the anon/authenticated-role
+-- client, not the service-role one) - but migration 53 never granted the
+-- `authenticated` role permission to execute it, unlike every other
+-- client-callable RPC in this codebase (clock_in(), clock_out(), etc. all
+-- have this exact grant - see migrations 33/34/35/36/40/41).
+--
+-- Effect of the bug: every call to get_leave_balances() from a logged-in
+-- user's browser fails with a permission-denied error (42501). Since
+-- getElClBalances()'s caller only had a .then() with no .catch(), that
+-- error silently left the Leave tab's balance tiles stuck at their default
+-- 0 and "loading" stuck true forever ("Loading leaves..." never clears) -
+-- exactly what was observed live for Asrar Patni and Rohit Khundia (and
+-- would affect every employee, not just those two - they were simply who
+-- happened to check first).
+--
+-- credit_monthly_leaves() and the other new functions in migration 53 are
+-- only ever called via the service-role client (the cron route) or from
+-- inside another SECURITY DEFINER function (`perform ensure_...`), which
+-- runs as the function owner regardless of the caller's role - neither of
+-- those needs a client-facing grant, so only this one is missing.
+-- ============================================================================
+
+grant execute on function public.get_leave_balances(uuid) to authenticated;

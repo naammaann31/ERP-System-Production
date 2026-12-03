@@ -1,5 +1,35 @@
 import { createClient } from "@/lib/supabase/client";
 
+/**
+ * console.error(e) alone can print a bare "{}" for a thrown value whose
+ * real fields (message/stack on an Error, message/code/details/hint on a
+ * Supabase PostgrestError) aren't picked up by whatever object-printer is
+ * rendering it - this happened in practice diagnosing an intermittent
+ * EL/CL balance fetch failure, where every logging attempt kept showing
+ * "{}" with no way to tell what actually failed. This pulls every own
+ * property (enumerable or not) off the thrown value so the real content is
+ * always visible, and falls back to String(e)/typeof if it's not even an
+ * object (a thrown string, undefined, etc).
+ */
+export function describeError(e: unknown): string {
+  if (e instanceof Error) {
+    return `${e.name}: ${e.message}${e.stack ? `\n${e.stack}` : ""}`;
+  }
+  if (e && typeof e === "object") {
+    try {
+      const props = Object.getOwnPropertyNames(e).reduce((acc, key) => {
+        acc[key] = (e as Record<string, unknown>)[key];
+        return acc;
+      }, {} as Record<string, unknown>);
+      const serialized = JSON.stringify(props);
+      return Object.keys(props).length > 0 ? serialized : `(empty object, prototype=${Object.getPrototypeOf(e)?.constructor?.name || "unknown"})`;
+    } catch {
+      return String(e);
+    }
+  }
+  return `(${typeof e}) ${String(e)}`;
+}
+
 // `leave_requests.start_date`/`end_date` are plain Postgres `date` columns
 // ("YYYY-MM-DD", no time, no timezone). Handing a bare date-only string
 // straight to `new Date(str)` is a real trap: the JS spec parses that as
@@ -434,9 +464,22 @@ export interface ElClBalances {
  */
 export async function getElClBalances(userId: string, leaves: LeaveRequest[]): Promise<ElClBalances> {
   const supabase = createClient();
-  const { data, error } = await supabase.rpc("get_leave_balances", { p_user_id: userId });
-  if (error) throw error;
-  const row = Array.isArray(data) ? data[0] : data;
+  // One automatic retry after a short pause before giving up - a transient
+  // network drop (observed in practice when the app is reached over a LAN
+  // network link rather than localhost) otherwise surfaces as a single
+  // failed balance fetch with no user-visible recovery.
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
+    const { data, error } = await supabase.rpc("get_leave_balances", { p_user_id: userId });
+    if (!error) return finishElClBalances(data, leaves);
+    lastError = error;
+  }
+  throw lastError;
+}
+
+function finishElClBalances(data: unknown, leaves: LeaveRequest[]): ElClBalances {
+  const row = (Array.isArray(data) ? data[0] : data) as { el_balance?: number; cl_balance?: number } | null | undefined;
   const elBalance = Number(row?.el_balance ?? 0);
   const clBalance = Number(row?.cl_balance ?? 0);
 
