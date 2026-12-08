@@ -186,6 +186,7 @@ export default function EmployeeLeaveDashboard() {
         isSubmitting={isSubmitting}
         elAvailable={elBalance.available}
         clAvailable={clBalance.available}
+        probationEndDate={profile?.probationEndDate}
       />
 
       <AnimatePresence>

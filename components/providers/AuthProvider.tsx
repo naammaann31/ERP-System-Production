@@ -18,6 +18,7 @@ export interface UserProfile {
   dateOfJoining?: string;
   dateOfBirth?: string;
   inactiveSince?: string | null;
+  probationEndDate?: string | null;
   avatarUrl?: string;
   avatarThumbUrl?: string;
 }
@@ -51,6 +52,7 @@ function toProfile(row: any): UserProfile {
     dateOfJoining: row.date_of_joining,
     dateOfBirth: row.date_of_birth,
     inactiveSince: row.inactive_since,
+    probationEndDate: row.probation_end_date,
     avatarUrl: row.avatar_url,
     avatarThumbUrl: row.avatar_thumb_url,
   };

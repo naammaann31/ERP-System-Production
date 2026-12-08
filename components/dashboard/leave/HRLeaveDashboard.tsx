@@ -257,6 +257,7 @@ export default function HRLeaveDashboard() {
         isSubmitting={isSubmitting}
         elAvailable={elBalance.available}
         clAvailable={clBalance.available}
+        probationEndDate={profile?.probationEndDate}
       />
     </div>
   );

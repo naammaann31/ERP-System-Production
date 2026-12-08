@@ -33,6 +33,7 @@ export default function EditEmployeeModal({ isOpen, onClose, onSuccess, employee
     const [showDropdown, setShowDropdown] = useState(false);
     const [phone, setPhone] = useState("");
     const [dateOfJoining, setDateOfJoining] = useState("");
+    const [probationEndDate, setProbationEndDate] = useState("");
     const [linkedinUrl, setLinkedinUrl] = useState("");
     const [avatarUrl, setAvatarUrl] = useState("");
     const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -55,10 +56,11 @@ export default function EditEmployeeModal({ isOpen, onClose, onSuccess, employee
             setStatus(employee.status || "Active");
             setPhone(employee.phone || "");
             setDateOfJoining(employee.date_of_joining || employee.dateOfJoining || "");
+            setProbationEndDate(employee.probation_end_date || employee.probationEndDate || "");
             setAvatarUrl(employee.avatarThumbUrl || employee.avatar_thumb_url || employee.avatarUrl || employee.avatar_url || "");
             setLinkedinUrl(employee.linkedinUrl || employee.linkedin_url || "");
             setPassword("");
-            
+
             const fetchEmail = async () => {
               const supabase = createClient();
               const { data, error } = await supabase.rpc('get_user_email', { target_uid: employee.uid }).single();
@@ -132,6 +134,7 @@ export default function EditEmployeeModal({ isOpen, onClose, onSuccess, employee
             phone,
             dateOfJoining,
             linkedinUrl: trimmedLinkedin,
+            probationEndDate: probationEndDate || null,
         });
 
         if (updateError) {
@@ -153,14 +156,14 @@ export default function EditEmployeeModal({ isOpen, onClose, onSuccess, employee
             <div className="fixed inset-0 z-[100] overflow-y-auto custom-scrollbar">
                 <div className="flex min-h-full items-center justify-center p-4">
                     {/* Dark overlay backdrop */}
-                    <motion.div 
+                    <motion.div
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
                         onClick={onClose}
                         className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm"
                     />
-                
+
                 <motion.div
                     initial={{ opacity: 0, scale: 0.95, y: 20 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -168,7 +171,7 @@ export default function EditEmployeeModal({ isOpen, onClose, onSuccess, employee
                     transition={{ type: "spring", damping: 25, stiffness: 300 }}
                     className="relative z-10 w-full max-w-lg bg-white rounded-3xl p-6 border border-slate-200 hover:border-black transition-colors shadow-2xl"
                 >
-                    <button 
+                    <button
                         onClick={onClose}
                         className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 transition-colors bg-slate-50 hover:bg-slate-100 rounded-full p-2"
                     >
@@ -388,6 +391,28 @@ export default function EditEmployeeModal({ isOpen, onClose, onSuccess, employee
                              />
                         </div>
 
+                        {/* Probation */}
+                        <div>
+                            <label className="block mb-1.5 text-[10px] font-bold text-slate-600 tracking-[0.2em] uppercase">Probation End Date</label>
+                            <input
+                                type="date"
+                                value={probationEndDate}
+                                onChange={(e) => setProbationEndDate(e.target.value)}
+                                className="w-full bg-white border border-slate-200 text-slate-900 placeholder-slate-400 rounded-xl px-4 py-2.5 focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all text-sm shadow-sm"
+                            />
+                            {probationEndDate ? (
+                                new Date(probationEndDate + "T00:00:00") > new Date() ? (
+                                    <p className="text-[11px] text-amber-600 mt-1.5 font-medium">
+                                        On Probation until {new Date(probationEndDate + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} — cannot apply for leave until then. Set a later date to extend.
+                                    </p>
+                                ) : (
+                                    <p className="text-[11px] text-emerald-600 mt-1.5 font-medium">Probation completed — eligible to apply for leave.</p>
+                                )
+                            ) : (
+                                <p className="text-[11px] text-slate-400 mt-1.5">No probation on record — leave blank if not applicable.</p>
+                            )}
+                        </div>
+
                         {/* Access Role */}
                         <div>
                             <label className="block mb-1.5 text-[10px] font-bold text-slate-600 tracking-[0.2em] uppercase">
@@ -494,5 +519,3 @@ export default function EditEmployeeModal({ isOpen, onClose, onSuccess, employee
         </AnimatePresence>
     );
 }
-
-

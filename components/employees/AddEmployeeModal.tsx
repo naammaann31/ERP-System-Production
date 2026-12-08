@@ -7,6 +7,15 @@ import { createEmployeeAction } from "@/app/actions/employees";
 import { getShifts, type Shift } from "@/lib/shifts";
 import { toast } from "sonner";
 
+/** Preview-only - the authoritative computation happens server-side in app/actions/employees.ts's createEmployeeAction. */
+function formatProbationEnd(dateOfJoining: string): string {
+    const [y, m, d] = dateOfJoining.split("-").map(Number);
+    if (!y || !m || !d) return "-";
+    const end = new Date(y, m - 1, d);
+    end.setMonth(end.getMonth() + 3);
+    return end.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
 interface AddEmployeeModalProps {
     isOpen: boolean;
     onClose: () => void;
@@ -105,14 +114,14 @@ export default function AddEmployeeModal({ isOpen, onClose, onSuccess }: AddEmpl
         <AnimatePresence>
             <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
                 {/* Dark overlay backdrop */}
-                <motion.div 
+                <motion.div
                     initial={{ opacity: 0 }}
                     animate={{ opacity: 1 }}
                     exit={{ opacity: 0 }}
                     onClick={onClose}
                     className="absolute inset-0 bg-slate-900/40 backdrop-blur-sm"
                 />
-                
+
                 <motion.div
                     initial={{ opacity: 0, scale: 0.95, y: 20 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -120,7 +129,7 @@ export default function AddEmployeeModal({ isOpen, onClose, onSuccess }: AddEmpl
                     transition={{ duration: 0.3, ease: "easeOut" }}
                     className="relative z-10 w-full max-w-lg bg-white rounded-3xl p-6 border border-slate-200 hover:border-black transition-colors shadow-2xl"
                 >
-                    <button 
+                    <button
                         onClick={onClose}
                         className="absolute top-4 right-4 text-slate-400 hover:text-slate-600 transition-colors bg-slate-50 hover:bg-slate-100 rounded-full p-2"
                     >
@@ -258,6 +267,11 @@ export default function AddEmployeeModal({ isOpen, onClose, onSuccess }: AddEmpl
                                  onChange={(e) => setDateOfJoining(e.target.value)}
                                  className="w-full bg-white border border-slate-200 text-slate-900 placeholder-slate-400 rounded-xl px-4 py-2.5 focus:outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/10 transition-all text-sm shadow-sm"
                              />
+                             {dateOfJoining && (
+                                 <p className="text-[11px] text-slate-500 mt-1.5">
+                                     Probation period: automatically ends <span className="font-semibold text-slate-700">{formatProbationEnd(dateOfJoining)}</span> (3 months from joining). The employee cannot apply for leave until then.
+                                 </p>
+                             )}
                         </div>
 
                         {/* Access Role */}

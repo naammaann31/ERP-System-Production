@@ -125,6 +125,7 @@ export default function EmployeesPage() {
         linkedinUrl: row.linkedin_url || "",
         phone: row.phone || "",
         dateOfJoining: row.date_of_joining || "",
+        probationEndDate: row.probation_end_date || "",
         createdAt: row.created_at ? new Date(row.created_at).getTime() : 0,
         avatarUrl: row.avatar_url,
         avatarThumbUrl: row.avatar_thumb_url,

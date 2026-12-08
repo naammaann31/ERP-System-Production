@@ -30,9 +30,30 @@ export interface UpdateEmployeeInput {
   dateOfJoining?: string;
   password?: string;
   linkedinUrl?: string;
+  probationEndDate?: string | null;
 }
 
 
+
+/**
+ * Probation always starts from the joining date, computed server-side so
+ * it can never be set to something other than "3 months after joining" at
+ * creation time (HR can only push it LATER afterwards, via Edit Employee's
+ * own explicit probationEndDate field - see updateEmployeeAction). Date-only
+ * arithmetic (no time-of-day/timezone involved), so this is safe regardless
+ * of server timezone.
+ */
+function computeProbationEndDate(dateOfJoining: string | undefined): string | null {
+  if (!dateOfJoining) return null;
+  const [y, m, d] = dateOfJoining.split("-").map(Number);
+  if (!y || !m || !d) return null;
+  const end = new Date(y, m - 1, d);
+  end.setMonth(end.getMonth() + 3);
+  const yyyy = end.getFullYear();
+  const mm = String(end.getMonth() + 1).padStart(2, "0");
+  const dd = String(end.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
 
 async function assertCallerIsAdminOrHR() {
   const supabase = await createClient();
@@ -93,6 +114,7 @@ export async function createEmployeeAction(
       branch: input.branch,
       phone: input.phone || null,
       date_of_joining: input.dateOfJoining || null,
+      probation_end_date: computeProbationEndDate(input.dateOfJoining),
     })
     .eq("id", created.user.id);
 
@@ -159,6 +181,7 @@ export async function updateEmployeeAction(
       phone: input.phone || null,
       date_of_joining: input.dateOfJoining || null,
       linkedin_url: input.linkedinUrl || null,
+      probation_end_date: input.probationEndDate || null,
     })
     .eq("id", input.uid);
 

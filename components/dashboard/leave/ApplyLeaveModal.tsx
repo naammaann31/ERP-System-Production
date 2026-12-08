@@ -24,9 +24,19 @@ interface ApplyLeaveModalProps {
   // from each other, by design (see lib/leave.ts).
   elAvailable: number;
   clAvailable: number;
+  // Null/undefined = never on probation. A future date = still on
+  // probation - the form blocks submission entirely (not just a warning,
+  // unlike insufficient balance) since this is a hard company rule, not a
+  // payroll consequence the employee can choose to accept.
+  probationEndDate?: string | null;
 }
 
-export default function ApplyLeaveModal({ isOpen, onClose, onSubmit, isSubmitting, elAvailable, clAvailable }: ApplyLeaveModalProps) {
+function isOnProbation(probationEndDate?: string | null): boolean {
+  if (!probationEndDate) return false;
+  return new Date(probationEndDate + "T00:00:00") > new Date();
+}
+
+export default function ApplyLeaveModal({ isOpen, onClose, onSubmit, isSubmitting, elAvailable, clAvailable, probationEndDate }: ApplyLeaveModalProps) {
   const [leaveType] = useState("Leave");
   const [leaveCategory, setLeaveCategory] = useState<LeaveCategory | "">("");
   const [startDate, setStartDate] = useState("");
@@ -79,6 +89,25 @@ export default function ApplyLeaveModal({ isOpen, onClose, onSubmit, isSubmittin
           </button>
         </div>
 
+        {isOnProbation(probationEndDate) ? (
+          <div className="p-6">
+            <div className="bg-amber-50 border border-amber-100 rounded-xl px-4 py-4 flex items-start gap-3">
+              <AlertCircle className="h-5 w-5 text-amber-500 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-bold text-amber-800">You&apos;re on probation</p>
+                <p className="text-xs font-medium text-amber-600 mt-1">
+                  Leave applications are not available until your probation ends on{" "}
+                  {new Date(probationEndDate! + "T00:00:00").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end pt-5">
+              <Button type="button" variant="outline" onClick={onClose} className="rounded-xl border-slate-200 font-bold hover:bg-slate-50 px-6">
+                Close
+              </Button>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="p-6 space-y-5">
 
           <div>
@@ -193,6 +222,7 @@ export default function ApplyLeaveModal({ isOpen, onClose, onSubmit, isSubmittin
             </Button>
           </div>
         </form>
+        )}
       </motion.div>
     </div>
   );
