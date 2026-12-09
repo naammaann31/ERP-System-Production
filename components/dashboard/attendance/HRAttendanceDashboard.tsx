@@ -1,8 +1,9 @@
 "use client";
 
 import { useState, useEffect, useMemo } from "react";
-import { CheckCircle2, XCircle, Clock, Search, Download, Filter, ChevronDown, PenLine } from "lucide-react";
+import { CheckCircle2, XCircle, Clock, Search, Filter, ChevronDown, PenLine, CalendarRange } from "lucide-react";
 import { getAttendanceByDate, getAllTodayAttendance, AttendanceRecord, getLocalDateString, formatAttendanceTime, updateAttendanceStatus, findApprovedLeaveForDate } from "@/lib/attendance";
+import { exportMonthlyAttendanceReport } from "@/lib/attendanceMonthlyExport";
 import { type LeaveRequest } from "@/lib/leave";
 import { getShifts, isWeekOffForShift, legacyIsImmigration } from "@/lib/shifts";
 import { getUsHolidayName } from "@/lib/holidays";
@@ -15,7 +16,6 @@ import { Card } from "@/components/ui/card";
 
 import { Button } from "@/components/ui/button";
 import { motion, AnimatePresence } from "framer-motion";
-import * as xlsx from "xlsx";
 import EmployeeDetailsModal from "./EmployeeDetailsModal";
 import LeaveDayBadge from "./LeaveDayBadge";
 
@@ -229,6 +229,27 @@ export default function HRAttendanceDashboard() {
 
   const [selectedEmployee, setSelectedEmployee] = useState<{ id: string, name: string } | null>(null);
 
+  // Whole-month, all-employees Excel report - Admin/HR only (deliberately
+  // narrower than OPS_HR's read access to the rest of this page).
+  const canDownloadMonthlyReport = profile?.role === "Admin" || profile?.role === "HR";
+  const [monthlyReportMonth, setMonthlyReportMonth] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const [downloadingMonthlyReport, setDownloadingMonthlyReport] = useState(false);
+
+  const handleDownloadMonthlyReport = async () => {
+    setDownloadingMonthlyReport(true);
+    try {
+      await exportMonthlyAttendanceReport(monthlyReportMonth);
+    } catch (e) {
+      console.error("Failed to generate monthly attendance report", e);
+      toast.error("Failed to generate the monthly report.");
+    } finally {
+      setDownloadingMonthlyReport(false);
+    }
+  };
+
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -380,18 +401,6 @@ export default function HRAttendanceDashboard() {
     return matchesSearch && matchesDept;
   });
 
-  const exportToCSV = () => {
-    const ws = xlsx.utils.json_to_sheet(filteredEmployees.map(emp => ({
-      "Employee Name": emp.fullName,
-      "Status": emp.status,
-      "Check In Time": formatTime(emp.checkInTime),
-      "Check Out Time": formatTime(emp.checkOutTime),
-    })));
-    const wb = xlsx.utils.book_new();
-    xlsx.utils.book_append_sheet(wb, ws, "Attendance");
-    xlsx.writeFile(wb, `Attendance_Report_${selectedDate}.xlsx`);
-  };
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -406,9 +415,24 @@ export default function HRAttendanceDashboard() {
             onChange={(e) => setSelectedDate(e.target.value)}
             className="w-full md:w-auto bg-white flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-slate-800 font-medium ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
           />
-          <Button onClick={exportToCSV} variant="outline" className="flex items-center gap-2 bg-white hover:bg-slate-50 transition-colors shadow-sm text-slate-700 font-medium">
-            <Download className="w-4 h-4" /> Export CSV
-          </Button>
+          {canDownloadMonthlyReport && (
+            <>
+              <input
+                type="month"
+                value={monthlyReportMonth}
+                onChange={(e) => setMonthlyReportMonth(e.target.value)}
+                className="bg-white flex h-10 rounded-md border border-input px-3 py-2 text-sm text-slate-800 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              />
+              <Button
+                onClick={handleDownloadMonthlyReport}
+                disabled={downloadingMonthlyReport}
+                variant="outline"
+                className="flex items-center gap-2 bg-white hover:bg-slate-50 transition-colors shadow-sm text-slate-700 font-medium disabled:opacity-60"
+              >
+                <CalendarRange className="w-4 h-4" /> {downloadingMonthlyReport ? "Preparing..." : "Monthly Report"}
+              </Button>
+            </>
+          )}
         </div>
       </div>
 

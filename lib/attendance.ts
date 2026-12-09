@@ -8,7 +8,7 @@ import {
   type CheckInFlags,
 } from "./attendanceRules";
 import { getShifts, isWeekOffForShift, legacyIsImmigration } from "./shifts";
-import { getUserLeaves, type LeaveRequest } from "./leave";
+import { getUserLeaves, getDailyLeavePaymentStatus, type LeaveRequest, type LeaveCategory } from "./leave";
 
 /**
  * Finds the first Approved, non-manual leave request covering this exact
@@ -579,6 +579,198 @@ export const getUserAttendanceForMonth = async (userId: string, yearMonth: strin
   finalRecords.sort((a, b) => b.date.localeCompare(a.date));
   
   return finalRecords;
+};
+
+/** One day's cell for the company-wide monthly report - a short display label plus the color bucket an Excel exporter can map to a fill color. */
+export interface MonthlyReportDay {
+  date: string;
+  label: string;
+  kind: "present" | "half-day" | "absent" | "week-off" | "holiday" | "leave-paid" | "leave-lop" | "blank";
+  checkInTime: string | null;
+  checkOutTime: string | null;
+  workedSeconds: number | null;
+}
+
+export interface MonthlyReportEmployee {
+  userId: string;
+  fullName: string;
+  employeeId: string;
+  department: string;
+  designation: string;
+  days: MonthlyReportDay[];
+}
+
+/**
+ * Builds every active (non-Admin) employee's full month, for the whole
+ * company at once, with the same accuracy as getUserAttendanceForMonth
+ * (approved-leave fallback before Absent, Paid/LOP labeling identical to
+ * what Payroll will actually deduct) - but WITHOUT looping that
+ * per-employee function once per person. Everything is fetched as a
+ * handful of company-wide, date-ranged queries up front (one for
+ * attendance, one for leave, one for profiles, shifts already module-
+ * cached), then every employee's day-by-day row is assembled from that
+ * same in-memory batch. For a single month at this company's size this is
+ * a few hundred KB fetched once, not 30-40 separate round trips.
+ */
+export const getCompanyAttendanceForMonth = async (yearMonth: string): Promise<{ daysInMonth: number; employees: MonthlyReportEmployee[] }> => {
+  const supabase = createClient();
+
+  const [yearStr, monthStr] = yearMonth.split("-");
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const startDate = `${yearMonth}-01`;
+  const endDate = `${yearMonth}-${String(daysInMonth).padStart(2, "0")}`;
+  const todayStr = getLocalDateString();
+
+  const [profilesRes, shifts, attendanceRes, leavesRes] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("id, full_name, employee_id, role, department, designation, date_of_joining, shift_id")
+      .neq("role", "Admin")
+      .eq("status", "Active"),
+    getShifts().catch(() => []),
+    supabase
+      .from("attendance")
+      .select("user_id, date, status, is_half_day, is_late, check_in_time, check_out_time, working_seconds")
+      .gte("date", startDate)
+      .lte("date", endDate),
+    supabase
+      .from("leave_requests")
+      .select("user_id, leave_type, leave_category, start_date, end_date, days, status, paid_days, lop_days, counted_in_opening_balance")
+      .eq("status", "Approved")
+      .lte("start_date", endDate)
+      .gte("end_date", startDate),
+  ]);
+
+  if (profilesRes.error) throw profilesRes.error;
+  if (attendanceRes.error) throw attendanceRes.error;
+  if (leavesRes.error) throw leavesRes.error;
+
+  const profiles = profilesRes.data || [];
+
+  const attendanceByUser = new Map<string, Map<string, { status: string; isHalfDay: boolean; isLate: boolean; checkInTime: string | null; checkOutTime: string | null; workingSeconds: number | null }>>();
+  (attendanceRes.data || []).forEach((row: { user_id: string; date: string; status: string; is_half_day: boolean; is_late: boolean; check_in_time: string | null; check_out_time: string | null; working_seconds: number | null }) => {
+    const perDay = attendanceByUser.get(row.user_id) || new Map();
+    perDay.set(row.date, {
+      status: row.status,
+      isHalfDay: !!row.is_half_day,
+      isLate: !!row.is_late,
+      checkInTime: row.check_in_time,
+      checkOutTime: row.check_out_time,
+      workingSeconds: row.working_seconds,
+    });
+    attendanceByUser.set(row.user_id, perDay);
+  });
+
+  const leavesByUser = new Map<string, LeaveRequest[]>();
+  (leavesRes.data || []).forEach((row: { user_id: string; leave_type: string; leave_category: string; start_date: string; end_date: string; days: number; status: string; paid_days: number | null; lop_days: number | null; counted_in_opening_balance: boolean }) => {
+    const mapped: LeaveRequest = {
+      userId: row.user_id,
+      fullName: "",
+      department: "",
+      leaveType: row.leave_type,
+      leaveCategory: row.leave_category === "Casual Leave" ? "Casual Leave" : "Earned Leave",
+      startDate: row.start_date,
+      endDate: row.end_date,
+      days: row.days,
+      reason: "",
+      status: row.status as "Approved" | "Rejected" | "Pending",
+      appliedOn: "",
+      countedInOpeningBalance: !!row.counted_in_opening_balance,
+      paidDays: row.paid_days ?? null,
+      lopDays: row.lop_days ?? null,
+    };
+    const list = leavesByUser.get(row.user_id) || [];
+    list.push(mapped);
+    leavesByUser.set(row.user_id, list);
+  });
+
+  const employees: MonthlyReportEmployee[] = profiles.map((profile: { id: string; full_name: string; employee_id: string | null; role: string; department: string | null; designation: string | null; date_of_joining: string | null; shift_id: string | null }) => {
+    const perDayAttendance = attendanceByUser.get(profile.id) || new Map();
+    const userLeaves = leavesByUser.get(profile.id) || [];
+    const userShift = shifts.find((s) => s.id === profile.shift_id);
+    const isImmigration = legacyIsImmigration(profile.role, profile.designation);
+
+    const days: MonthlyReportDay[] = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const dateStr = `${yearMonth}-${String(d).padStart(2, "0")}`;
+
+      const noClock = { checkInTime: null, checkOutTime: null, workedSeconds: null };
+
+      if (dateStr > todayStr || (profile.date_of_joining && dateStr < profile.date_of_joining)) {
+        days.push({ date: dateStr, label: "-", kind: "blank", ...noClock });
+        continue;
+      }
+
+      const existing = perDayAttendance.get(dateStr);
+      if (existing) {
+        const clock = {
+          checkInTime: existing.checkInTime,
+          checkOutTime: existing.checkOutTime,
+          workedSeconds: existing.checkInTime ? computeWorkedSeconds({ checkInTime: existing.checkInTime, checkOutTime: existing.checkOutTime, workingSeconds: existing.workingSeconds || 0 }) : null,
+        };
+        if (existing.status === "Earned Leave" || existing.status === "Casual Leave") {
+          const category = existing.status as LeaveCategory;
+          const paid = getDailyLeavePaymentStatus(userLeaves, category, dateStr) === "Paid";
+          const short = category === "Earned Leave" ? "EL" : "CL";
+          days.push({ date: dateStr, label: `${short} (${paid ? "Paid" : "LOP"})`, kind: paid ? "leave-paid" : "leave-lop", ...clock });
+        } else if (existing.isHalfDay) {
+          days.push({ date: dateStr, label: "Half Day", kind: "half-day", ...clock });
+        } else if (existing.status === "Absent") {
+          days.push({ date: dateStr, label: "Absent", kind: "absent", ...clock });
+        } else if (existing.status === "Week Off") {
+          days.push({ date: dateStr, label: "Week Off", kind: "week-off", ...clock });
+        } else if (existing.status === "Holiday (Paid)") {
+          days.push({ date: dateStr, label: "Holiday", kind: "holiday", ...clock });
+        } else {
+          days.push({ date: dateStr, label: existing.status === "Checked In" ? "Checked In" : "Present", kind: "present", ...clock });
+        }
+        continue;
+      }
+
+      const coveringLeave = findApprovedLeaveForDate(userLeaves, dateStr);
+      if (coveringLeave) {
+        const paid = getDailyLeavePaymentStatus(userLeaves, coveringLeave.leaveCategory, dateStr) === "Paid";
+        const short = coveringLeave.leaveCategory === "Earned Leave" ? "EL" : "CL";
+        days.push({ date: dateStr, label: `${short} (${paid ? "Paid" : "LOP"})`, kind: paid ? "leave-paid" : "leave-lop", ...noClock });
+        continue;
+      }
+
+      const usHolidayName = getUsHolidayName(dateStr);
+      if (usHolidayName) {
+        days.push({ date: dateStr, label: "Holiday", kind: "holiday", ...noClock });
+        continue;
+      }
+
+      const isWeekOff = userShift
+        ? isWeekOffForShift(userShift, year, month, d)
+        : (() => {
+            const dDay = new Date(year, month - 1, d).getDay();
+            const isLastSaturday = dDay === 6 && new Date(year, month - 1, d + 7).getMonth() !== month - 1;
+            return isImmigration ? dDay === 0 || isLastSaturday : dDay === 0 || dDay === 6;
+          })();
+      if (isWeekOff) {
+        days.push({ date: dateStr, label: "Week Off", kind: "week-off", ...noClock });
+        continue;
+      }
+
+      days.push({ date: dateStr, label: "Absent", kind: "absent", ...noClock });
+    }
+
+    return {
+      userId: profile.id,
+      fullName: profile.full_name,
+      employeeId: profile.employee_id || "-",
+      department: profile.department || profile.role || "",
+      designation: profile.designation || "",
+      days,
+    };
+  });
+
+  employees.sort((a, b) => a.fullName.localeCompare(b.fullName));
+
+  return { daysInMonth, employees };
 };
 
 export const updateAttendanceStatus = async (
