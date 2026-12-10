@@ -23,7 +23,7 @@ import {
   getUserAttendanceForMonth,
   getTodayAttendance,
   clockInServerSide,
-  clockOutServerSide,
+  clockOutServerSideV2,
   updateWorkingSeconds,
   computeWorkedSeconds,
   formatAttendanceTime,
@@ -162,9 +162,18 @@ export default function EmployeeAttendanceDashboard() {
     try {
       // Worked duration is derived server-side from the stored check-in
       // time, not sent from here — see clock_out()'s comments.
-      const rec = await clockOutServerSide(todayRecord.id);
+      const { record: rec, alreadyClosed } = await clockOutServerSideV2(todayRecord.id);
       setTodayRecord(rec);
       setLiveSeconds(rec.workingSeconds || 0);
+      if (alreadyClosed) {
+        // This click didn't actually close the record — it was already
+        // closed (most commonly the auto-clockout cron) before the
+        // request arrived. Say so plainly instead of staying silent, so
+        // the real outcome is never mistaken for "you just clocked out".
+        toast.warning(
+          `Your attendance was already marked "${rec.status}" before this click reached the server — nothing was changed just now.`
+        );
+      }
     } catch (error: any) {
       console.error("Error during check out:", error);
       toast.error(`Check out failed: ${error.message || "Please try again."}`);

@@ -372,6 +372,35 @@ export const clockOutServerSide = async (attendanceId: string): Promise<Attendan
   return fromRow(data);
 };
 
+export interface ClockOutResult {
+  record: AttendanceRecord;
+  /**
+   * True when this record had already been closed (most commonly the
+   * auto-clockout cron winning a race) before this click's request reached
+   * the server — i.e. this click did not do the closing. The record
+   * returned is still the real, current row either way; this flag only
+   * tells the caller whether to describe it as "you just clocked out" or
+   * "this was already closed", so the UI never reports a plain success
+   * when the outcome wasn't actually caused by this click.
+   *
+   * Calls clock_out_v2() (supabase/migrations/00000000000060_clock_out_already_closed_flag.sql),
+   * a thin wrapper that delegates to the existing, unmodified clock_out()
+   * for all actual work — clockOutServerSide() above is left completely
+   * untouched as a fallback.
+   */
+  alreadyClosed: boolean;
+}
+
+export const clockOutServerSideV2 = async (attendanceId: string): Promise<ClockOutResult> => {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc("clock_out_v2", { p_attendance_id: attendanceId });
+  if (error) throw error;
+  return {
+    record: fromRow(data.record),
+    alreadyClosed: Boolean(data.already_closed),
+  };
+};
+
 export const checkOut = async (docId: string, workingSeconds: number) => {
   const supabase = createClient();
 

@@ -7,7 +7,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { toast } from "sonner";
 import {
   clockInServerSide,
-  clockOutServerSide,
+  clockOutServerSideV2,
   istParts,
   updateWorkingSeconds,
   computeWorkedSeconds,
@@ -132,9 +132,20 @@ export default function LiveAttendanceCard() {
       if (attendanceRecord?.id) {
         // Worked duration is derived server-side from the stored check-in
         // time, not sent from here — see clock_out()'s comments.
-        const updatedRecord = await clockOutServerSide(attendanceRecord.id);
+        const { record: updatedRecord, alreadyClosed } = await clockOutServerSideV2(attendanceRecord.id);
         setAttendanceRecord(updatedRecord);
         setSharedRecord(updatedRecord);
+        if (alreadyClosed) {
+          // This click didn't actually close the record — it was already
+          // closed (most commonly the auto-clockout cron) before the
+          // request arrived. Say so plainly instead of staying silent,
+          // so the real outcome (e.g. Absent) is never mistaken for "you
+          // just clocked out". The normal (non-already-closed) path below
+          // is unchanged from before — no new toast, same silent success.
+          toast.warning(
+            `Your attendance was already marked "${updatedRecord.status}" before this click reached the server — nothing was changed just now.`
+          );
+        }
       }
       setIsCheckedIn(false);
     } catch (error: any) {
