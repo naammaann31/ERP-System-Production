@@ -13,12 +13,15 @@ import ApplyLeaveModal from "./ApplyLeaveModal";
 
 const formatDate = formatDateOnly;
 
-const formatTimestamp = (ts: any) => {
+const formatTimestamp = (ts: string | null | undefined) => {
+  // appliedOn is a Postgres timestamptz string (e.g. "2026-12-09T00:46:19+05:30"),
+  // not a Firestore Timestamp — this used to check for a `.toDate()` method
+  // that no value here has ever had since the Firebase migration, which is
+  // why this column always rendered "-" regardless of the real value.
   if (!ts) return "-";
-  if (ts.toDate) {
-    return ts.toDate().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-  }
-  return "-";
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return "-";
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'Asia/Kolkata' });
 };
 
 export default function HRLeaveDashboard() {
