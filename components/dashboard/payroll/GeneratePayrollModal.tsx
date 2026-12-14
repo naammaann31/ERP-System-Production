@@ -224,7 +224,7 @@ export default function GeneratePayrollModal({
               </div>
               <div>
                 <label className={labelClass}>Days Worked</label>
-                <input type="number" min="0" value={daysWorked} onChange={(e) => setDaysWorked(Number(e.target.value))} className={inputClass} />
+                <input type="number" min="0" step="0.5" value={daysWorked} onChange={(e) => setDaysWorked(Number(e.target.value))} className={inputClass} />
               </div>
           </div>
 

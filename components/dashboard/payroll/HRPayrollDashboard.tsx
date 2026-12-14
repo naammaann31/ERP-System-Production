@@ -191,6 +191,16 @@ export default function HRPayrollDashboard() {
     setLopDays(leaveLopDays + attendanceLopDays);
   }, [leaveLopDays, attendanceLopDays]);
 
+  // Days Worked is informational only (never used in the salary formula —
+  // generate_payroll() has no such parameter), so it's safe to auto-fill it
+  // the same way LOP Days is: Days Worked = Days in Month - LOP Days. HR/Admin
+  // can still type over it by hand for a one-off correction; that manual value
+  // just won't feed back into this calculation either, same relationship as
+  // LOP Days vs. its own breakdown above.
+  useEffect(() => {
+    setDaysWorked(Math.round((daysInMonth - lopDays) * 100) / 100);
+  }, [daysInMonth, lopDays]);
+
   const openConfigModal = async (emp: Employee) => {
     setSelectedEmployee(emp);
     const struct = await getSalaryStructure(emp.uid);
